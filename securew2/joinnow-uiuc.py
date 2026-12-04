@@ -317,8 +317,9 @@ def install_networks(config, directory, key_path, cert_path, identity):
             str(cert_path),
             "802-1x.private-key",
             str(key_path),
+            # NM otherwise requests a password even for our unencrypted PEM key.
             "802-1x.private-key-password-flags",
-            "0",
+            "4",  # NM_SETTING_SECRET_FLAG_NOT_REQUIRED
             "ipv4.method",
             "auto",
             "ipv6.method",
@@ -628,6 +629,8 @@ def test_network_settings_and_bundled_ca_fingerprints(
             "802-1x.eap": "tls",
             "802-1x.domain-suffix-match": "wireless.illinois.edu",
             "802-1x.system-ca-certs": "no",
+            "802-1x.identity": "user@illinois.edu",
+            "802-1x.private-key-password-flags": "4",
             "connection.autoconnect": "no" if index else "yes",
             "802-11-wireless-security.proto": "rsn",
             "802-11-wireless-security.pairwise": "ccmp",
@@ -635,6 +638,69 @@ def test_network_settings_and_bundled_ca_fingerprints(
             assert args[args.index(option) + 1] == value
     bundle = next(tmp_path.glob("radius-ca-*.pem")).read_bytes()
     assert len(x509.load_pem_x509_certificates(bundle)) == 5
+
+
+@pytest.mark.parametrize("password_flags,needs_password", [(0, True), (4, False)])
+def test_libnm_unencrypted_key_password_requirement(
+    tmp_path, client_key, client_certificate, password_flags, needs_password
+):
+    """Check libnm's actual secret requirements without a daemon or activation."""
+    import ctypes as C
+    from ctypes.util import find_library
+    from cryptography.hazmat.primitives import serialization
+
+    libraries = [find_library(name) for name in ("nm", "glib-2.0", "gobject-2.0")]
+    if not all(libraries):
+        pytest.skip("NetworkManager/GLib libraries unavailable")
+    nm, glib, gobject = [C.CDLL(name) for name in libraries]
+
+    def bind(library, name, arguments, result):
+        function = getattr(library, name)
+        function.argtypes = arguments
+        function.restype = result
+        return function
+
+    keyfile_new = bind(glib, "g_key_file_new", [], C.c_void_p)
+    keyfile_load = bind(glib, "g_key_file_load_from_data",
+                        [C.c_void_p, C.c_char_p, C.c_size_t, C.c_int, C.c_void_p], C.c_int)
+    keyfile_free = bind(glib, "g_key_file_free", [C.c_void_p], None)
+    read = bind(nm, "nm_keyfile_read",
+                [C.c_void_p, C.c_char_p, C.c_int, C.c_void_p, C.c_void_p, C.c_void_p], C.c_void_p)
+    need_secrets = bind(nm, "nm_connection_need_secrets",
+                        [C.c_void_p, C.c_void_p], C.c_char_p)
+    unref = bind(gobject, "g_object_unref", [C.c_void_p], None)
+    key_path, cert_path = tmp_path / "client.key", tmp_path / "client.pem"
+    write_private(key_path, client_key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ))
+    write_private(cert_path, client_certificate.public_bytes(serialization.Encoding.PEM))
+    data = f"""[connection]
+id=offline-secret-check
+uuid=96bdefc8-4536-43cd-8fe6-6708166bbb94
+type=wifi
+[wifi]
+ssid=IllinoisNet
+[wifi-security]
+key-mgmt=wpa-eap
+[802-1x]
+eap=tls;
+identity=user@illinois.edu
+client-cert={cert_path}
+private-key={key_path}
+private-key-password-flags={password_flags}
+""".encode()
+    keyfile = keyfile_new()
+    connection = None
+    try:
+        assert keyfile_load(keyfile, data, len(data), 0, None)
+        connection = read(keyfile, b"/", 0, None, None, None)
+        assert connection
+        assert need_secrets(connection, None) == (b"802-1x" if needs_password else None)
+    finally:
+        if connection:
+            unref(connection)
+        keyfile_free(keyfile)
 
 
 def test_callback_checks_state_and_does_not_log_codes(monkeypatch, capsys, test_config):

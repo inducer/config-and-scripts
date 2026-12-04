@@ -131,8 +131,11 @@ parametrized error cases, mock HTTP responses, a simulated callback server, gene
 certificates, temporary files, and mocked `nmcli` calls. They cover the read-only
 plan, protocol/version/error handling, CSR/enrollment format, key matching,
 identity extraction, file permissions, CA fingerprints, OAuth state handling,
-and the generated Wi-Fi security settings. No live login, certificate issuance,
-or Wi-Fi changes are part of validation.
+and the generated Wi-Fi security settings. Where libnm/GLib are installed, two
+additional cases test the real library's secret requirements for unencrypted
+keys with password flags `0` and `4`, without contacting NetworkManager. These
+cases are skipped if the native libraries are unavailable. No live login,
+certificate issuance, or Wi-Fi changes are part of validation.
 
 The original eight unittest tests were converted to pytest (ten cases after
 parametrizing error responses). Both generated profiles were also
