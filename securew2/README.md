@@ -86,8 +86,17 @@ is not accepted on the command line or saved to disk. Without `--apply` or
 
 The `.p12` contains only the client certificate and its private key: no additional
 client-chain certificates, RADIUS CA bundle, or Wi-Fi configuration. Importing it
-**does not configure server trust**. Older devices may not support the modern
-PKCS#12 encryption selected by `cryptography`; legacy encryption is not enabled.
+**does not configure server trust**. By default, `--pkcs12` uses modern encryption
+selected by `cryptography`. Some importers, including some macOS Keychain
+versions, may reject that format.
+
+Use `--pkcs12-compatible` to opt into legacy protection for those importers. It
+implies `--pkcs12` (supplying both is also allowed), uses the same password prompts
+and output location, and remains a read-only plan without an execution mode.
+The compatible format uses SHA-1/3DES PKCS#12 PBE with 50,000 KDF rounds and a
+SHA-1 MAC. This is weaker protection for the exported private key, so prefer the
+modern default unless compatibility requires otherwise. It does not change the
+certificate's signature or Wi-Fi TLS settings.
 
 The unencrypted PEM key remains on disk after export. Protect the computer and
 its backups, preferably with full-disk encryption. Transfer `.p12` files securely
@@ -135,9 +144,26 @@ this Linux configuration on Android has not been verified by the offline tests.
 uv run joinnow-uiuc.py --enroll-only --pkcs12 --description "MacBook"
 ```
 
-**The macOS workflow is untested:** browser SSO, certificate issuance, Keychain
-import, and connectivity are unverified. The `Linux` / `PC` enrollment metadata
-caveat above applies even when executing the script on a Mac.
+**The macOS workflow has not been validated end to end.** A tester reported
+`OSStatus -26276` when importing a modern-format bundle after entering its
+password. This is consistent with a PKCS#12 format compatibility issue, but the
+error alone does not establish the cause. The compatibility workaround below
+has not been verified on macOS. The `Linux` / `PC` enrollment metadata caveat
+above applies even when executing the script on a Mac.
+
+If Keychain rejects the bundle, re-export the **existing PEM credentials** rather
+than enrolling again:
+
+```sh
+uv run joinnow-uiuc.py --enroll-only --pkcs12-compatible \
+  --reuse /path/to/client.key /path/to/client.pem
+```
+
+Substitute the paths printed by the earlier run. Choose a strong ASCII-only
+export password to rule out password-encoding differences during troubleshooting.
+The newly generated `.p12` is saved in your current directory; import that file
+into the login keychain. If it still fails, record the macOS version and importer
+used. Protect the bundle and remove temporary transfer copies after import.
 
 1. Import the printed `.p12` file into Keychain Access using the export password.
    The login keychain is generally appropriate for a user-session connection;
@@ -206,7 +232,8 @@ its actual UUID. Do not remove files still referenced by profiles you retain.
 |---|---|
 | `--reuse
  KEY CERT` | Validate and copy existing credentials; skip SSO and issuance |
-| `--pkcs12` | Also export an encrypted `.p12` to the current working directory |
+| `--pkcs12` | Also export a modern encrypted `.p12` to the current working directory |
+| `--pkcs12-compatible` | Export with weaker legacy SHA-1/3DES protection for import compatibility; implies `--pkcs12` |
 | `--directory DIR` | Change the PEM credential directory; default `~/.local/share/joinnow-uiuc` |
 | `--description TEXT` | Add a device description to a new enrollment |
 | `--auth-timeout SECONDS` | Browser callback timeout; default 300, must be positive |
@@ -247,8 +274,9 @@ The embedded pytest suite runs only this script and exits without live enrollmen
 or Wi-Fi changes. It covers read-only planning, protocol and error handling,
 CSR format, key matching, identity extraction, file permissions, CA fingerprints,
 callback state checks, credential-only execution and reuse, conflicting options,
-PKCS#12 round trips and wrong-password rejection, password confirmation, export
-location and overwrite protection, and generated NetworkManager security settings.
+modern and compatible PKCS#12 round trips, legacy PBE format selection,
+wrong-password rejection, password confirmation, export location and overwrite
+protection, and generated NetworkManager security settings.
 
 Two additional cases exercise real libnm/GLib secret handling for unencrypted keys
 without contacting NetworkManager; they are skipped when those libraries are

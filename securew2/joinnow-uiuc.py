@@ -247,8 +247,9 @@ def enroll(config, directory, timeout, description):
     return key_path, cert_path, identity
 
 
-def export_pkcs12(key_path, cert_path, password):
+def export_pkcs12(key_path, cert_path, password, *, compatible=False):
     from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.serialization import pkcs12
 
@@ -257,12 +258,21 @@ def export_pkcs12(key_path, cert_path, password):
     key = serialization.load_pem_private_key(key_path.read_bytes(), password=None)
     cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
     identity = validate_certificate(cert, key)
+    encryption = serialization.BestAvailableEncryption(password)
+    if compatible:
+        encryption = (
+            serialization.PrivateFormat.PKCS12.encryption_builder()
+            .kdf_rounds(50_000)
+            .key_cert_algorithm(pkcs12.PBES.PBESv1SHA1And3KeyTripleDESCBC)
+            .hmac_hash(hashes.SHA1())
+            .build(password)
+        )
     data = pkcs12.serialize_key_and_certificates(
         name=identity.encode("utf-8"),
         key=key,
         cert=cert,
         cas=None,
-        encryption_algorithm=serialization.BestAvailableEncryption(password),
+        encryption_algorithm=encryption,
     )
     path = Path.cwd() / cert_path.with_suffix(".p12").name
     write_private(path, data)
@@ -385,6 +395,11 @@ def main(argv=None):
         help="Also save an encrypted .p12 in the current directory; prompt for a password",
     )
     parser.add_argument(
+        "--pkcs12-compatible",
+        action="store_true",
+        help="Export .p12 using legacy SHA-1/3DES protection for older importers; implies --pkcs12",
+    )
+    parser.add_argument(
         "--auth-timeout",
         type=int,
         default=300,
@@ -397,6 +412,7 @@ def main(argv=None):
         "--directory", type=Path, default=Path.home() / ".local/share/joinnow-uiuc"
     )
     args = parser.parse_args(argv)
+    args.pkcs12 = args.pkcs12 or args.pkcs12_compatible
     if args.enroll_only and args.no_connect:
         parser.error("--no-connect applies only to Wi-Fi setup, not --enroll-only")
     if args.test:
@@ -476,7 +492,11 @@ def main(argv=None):
         )
     print(f"Client certificate saved: {cert_path}\nPrivate key saved: {key_path}")
     if args.pkcs12:
-        p12_path = export_pkcs12(key_path, cert_path, export_password)
+        if args.pkcs12_compatible:
+            print("Warning: PKCS#12 compatibility export uses weaker legacy SHA-1/3DES protection.")
+        p12_path = export_pkcs12(
+            key_path, cert_path, export_password, compatible=args.pkcs12_compatible
+        )
         print(f"Encrypted PKCS#12 saved: {p12_path}")
     if args.enroll_only:
         print(f"Certificate identity: {identity}")
@@ -530,7 +550,7 @@ def client_certificate(client_key):
     )
 
 
-@pytest.mark.parametrize("args", [[], ["--pkcs12"]])
+@pytest.mark.parametrize("args", [[], ["--pkcs12"], ["--pkcs12-compatible"]])
 def test_plan_has_no_side_effects(monkeypatch, capsys, args):
     enroll_mock, nmcli_mock, password_mock = Mock(), Mock(), Mock()
     monkeypatch.setattr(sys.modules[__name__], "enroll", enroll_mock)
@@ -544,7 +564,9 @@ def test_plan_has_no_side_effects(monkeypatch, capsys, args):
 
 
 @pytest.mark.parametrize("reuse", [False, True])
-@pytest.mark.parametrize("package", [False, True])
+@pytest.mark.parametrize("package", [
+    (), ("--pkcs12",), ("--pkcs12-compatible",), ("--pkcs12", "--pkcs12-compatible"),
+])
 def test_enroll_only_saves_credentials_without_networkmanager(
     monkeypatch, tmp_path, capsys, client_key, client_certificate, reuse, package
 ):
@@ -571,8 +593,7 @@ def test_enroll_only_saves_credentials_without_networkmanager(
     password_mock = Mock(return_value="test-export-password")
     monkeypatch.setattr(getpass, "getpass", password_mock)
     args = ["--enroll-only", "--directory", str(directory)]
-    if package:
-        args += ["--pkcs12"]
+    args += list(package)
     if reuse:
         args += ["--reuse", str(key_path), str(cert_path)]
     assert main(args) == 0
@@ -600,6 +621,11 @@ def test_enroll_only_saves_credentials_without_networkmanager(
         assert not packaged_cert.with_suffix(".p12").exists()
         assert p12_path.stat().st_mode & 0o777 == 0o600
         data = p12_path.read_bytes()
+        # OID 1.2.840.113549.1.12.1.3 identifies SHA-1/3DES PKCS#12 PBE.
+        legacy_pbe_oid = bytes.fromhex("060a2a864886f70d010c0103")
+        compatible = "--pkcs12-compatible" in package
+        assert (legacy_pbe_oid in data) == compatible
+        assert ("weaker legacy" in output) == compatible
         loaded_key, loaded_cert, cas = pkcs12.load_key_and_certificates(
             data, b"test-export-password"
         )
@@ -622,13 +648,14 @@ def test_enroll_only_saves_credentials_without_networkmanager(
 
 
 @pytest.mark.parametrize("passwords", [("", ""), ("one", "two")])
-def test_pkcs12_rejects_invalid_password_before_enrollment(monkeypatch, tmp_path, passwords):
+@pytest.mark.parametrize("option", ["--pkcs12", "--pkcs12-compatible"])
+def test_pkcs12_rejects_invalid_password_before_enrollment(monkeypatch, tmp_path, passwords, option):
     enroll_mock = Mock()
     monkeypatch.setattr(sys.modules[__name__], "enroll", enroll_mock)
     monkeypatch.setattr(os, "geteuid", lambda: 1000)
     monkeypatch.setattr(getpass, "getpass", Mock(side_effect=passwords))
     with pytest.raises(SystemExit) as error:
-        main(["--enroll-only", "--pkcs12", "--directory", str(tmp_path / "credentials")])
+        main(["--enroll-only", option, "--directory", str(tmp_path / "credentials")])
     assert error.value.code == 2
     enroll_mock.assert_not_called()
     assert not list(tmp_path.rglob("client-*"))
