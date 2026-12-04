@@ -247,6 +247,28 @@ def enroll(config, directory, timeout, description):
     return key_path, cert_path, identity
 
 
+def export_pkcs12(key_path, cert_path, password):
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.serialization import pkcs12
+
+    if not password:
+        raise ValueError("PKCS#12 export requires a nonempty password")
+    key = serialization.load_pem_private_key(key_path.read_bytes(), password=None)
+    cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
+    identity = validate_certificate(cert, key)
+    data = pkcs12.serialize_key_and_certificates(
+        name=identity.encode("utf-8"),
+        key=key,
+        cert=cert,
+        cas=None,
+        encryption_algorithm=serialization.BestAvailableEncryption(password),
+    )
+    path = cert_path.with_suffix(".p12")
+    write_private(path, data)
+    return path
+
+
 def nmcli(*args):
     return subprocess.run(
         ["nmcli", "--wait", "45", *args],
@@ -337,8 +359,14 @@ def main(argv=None):
         action="store_true",
         help="Run the embedded offline pytest suite and exit",
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--apply", action="store_true", help="Enroll and change NetworkManager settings"
+    )
+    mode.add_argument(
+        "--enroll-only",
+        action="store_true",
+        help="Save certificate credentials without changing NetworkManager settings",
     )
     parser.add_argument(
         "--no-connect",
@@ -350,6 +378,11 @@ def main(argv=None):
         nargs=2,
         metavar=("KEY", "CERT"),
         help="Reuse a matching PEM key/certificate; no SSO or enrollment",
+    )
+    parser.add_argument(
+        "--pkcs12",
+        action="store_true",
+        help="Also save an encrypted .p12 beside the PEM files; prompt for a password",
     )
     parser.add_argument(
         "--auth-timeout",
@@ -364,6 +397,8 @@ def main(argv=None):
         "--directory", type=Path, default=Path.home() / ".local/share/joinnow-uiuc"
     )
     args = parser.parse_args(argv)
+    if args.enroll_only and args.no_connect:
+        parser.error("--no-connect applies only to Wi-Fi setup, not --enroll-only")
     if args.test:
         script = Path(__file__).resolve()
         # Keep unrelated parent pytest configuration and caches out of this standalone suite.
@@ -380,14 +415,18 @@ def main(argv=None):
             ])
         )
     config = json.loads(Path(__file__).with_suffix(".json").read_text())
-    print("UIUC EAP-TLS: IllinoisNet (automatic), eduroam (manual).")
+    if args.enroll_only:
+        print("UIUC EAP-TLS: credentials only; NetworkManager will not be accessed.")
+    else:
+        print("UIUC EAP-TLS: IllinoisNet (automatic), eduroam (manual).")
     print(
         "RADIUS validation: embedded CA bundle + wireless.illinois.edu domain suffix."
     )
     print("Existing profiles will not be deleted; cloud reporting is omitted.")
-    if not args.apply:
+    if not (args.apply or args.enroll_only):
         print(
-            "Plan only. Use --apply to enroll/configure; --no-connect skips explicit activation."
+            "Plan only. Use --apply to enroll/configure or --enroll-only to save credentials; "
+            "--no-connect skips explicit activation."
         )
         return 0
     if os.geteuid() == 0:
@@ -401,6 +440,13 @@ def main(argv=None):
     print(
         "Private key will be unencrypted on disk, protected by Unix file permissions (0600)."
     )
+    export_password = None
+    if args.pkcs12:
+        export_password = getpass.getpass("PKCS#12 export password: ")
+        confirmation = getpass.getpass("Confirm PKCS#12 export password: ")
+        if not export_password or export_password != confirmation:
+            parser.error("PKCS#12 passwords must be nonempty and match")
+        export_password = export_password.encode("utf-8")
     if args.reuse:
         from cryptography import x509
         from cryptography.hazmat.primitives import serialization
@@ -429,6 +475,13 @@ def main(argv=None):
             config, directory, args.auth_timeout, args.description
         )
     print(f"Client certificate saved: {cert_path}\nPrivate key saved: {key_path}")
+    if args.pkcs12:
+        p12_path = export_pkcs12(key_path, cert_path, export_password)
+        print(f"Encrypted PKCS#12 saved: {p12_path}")
+    if args.enroll_only:
+        print(f"Certificate identity: {identity}")
+        print("Done. Credentials saved; no NetworkManager settings changed.")
+        return 0
     connections = install_networks(config, directory, key_path, cert_path, identity)
     if not args.no_connect:
         nmcli("radio", "wifi", "on")
@@ -477,14 +530,114 @@ def client_certificate(client_key):
     )
 
 
-def test_plan_has_no_side_effects(monkeypatch, capsys):
-    enroll_mock, nmcli_mock = Mock(), Mock()
+@pytest.mark.parametrize("args", [[], ["--pkcs12"]])
+def test_plan_has_no_side_effects(monkeypatch, capsys, args):
+    enroll_mock, nmcli_mock, password_mock = Mock(), Mock(), Mock()
     monkeypatch.setattr(sys.modules[__name__], "enroll", enroll_mock)
     monkeypatch.setattr(sys.modules[__name__], "nmcli", nmcli_mock)
-    assert main([]) == 0
+    monkeypatch.setattr(getpass, "getpass", password_mock)
+    assert main(args) == 0
     assert "Plan only" in capsys.readouterr().out
     enroll_mock.assert_not_called()
     nmcli_mock.assert_not_called()
+    password_mock.assert_not_called()
+
+
+@pytest.mark.parametrize("reuse", [False, True])
+@pytest.mark.parametrize("package", [False, True])
+def test_enroll_only_saves_credentials_without_networkmanager(
+    monkeypatch, tmp_path, capsys, client_key, client_certificate, reuse, package
+):
+    from cryptography.hazmat.primitives import serialization
+
+    module = sys.modules[__name__]
+    directory = tmp_path / "credentials"
+    key_path, cert_path = tmp_path / "client.key", tmp_path / "client.pem"
+    key_path.write_bytes(client_key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ))
+    cert_path.write_bytes(client_certificate.public_bytes(serialization.Encoding.PEM))
+    enroll_mock = Mock(return_value=(key_path, cert_path, "user@illinois.edu"))
+    install_mock, nmcli_mock = Mock(), Mock()
+    monkeypatch.setattr(module, "enroll", enroll_mock)
+    monkeypatch.setattr(module, "install_networks", install_mock)
+    monkeypatch.setattr(module, "nmcli", nmcli_mock)
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    password_mock = Mock(return_value="test-export-password")
+    monkeypatch.setattr(getpass, "getpass", password_mock)
+    args = ["--enroll-only", "--directory", str(directory)]
+    if package:
+        args += ["--pkcs12"]
+    if reuse:
+        args += ["--reuse", str(key_path), str(cert_path)]
+    assert main(args) == 0
+    output = capsys.readouterr().out
+    assert "Certificate identity: user@illinois.edu" in output
+    assert "no NetworkManager settings changed" in output
+    assert "IllinoisNet (automatic)" not in output
+    assert directory.stat().st_mode & 0o777 == 0o700
+    if reuse:
+        enroll_mock.assert_not_called()
+        saved_key, = directory.glob("*.key")
+        saved_cert, = directory.glob("*.pem")
+        assert saved_key.read_bytes() == key_path.read_bytes()
+        assert saved_cert.read_bytes() == cert_path.read_bytes()
+        assert saved_key.stat().st_mode & 0o777 == 0o600
+        assert saved_cert.stat().st_mode & 0o777 == 0o600
+    else:
+        enroll_mock.assert_called_once()
+        assert enroll_mock.call_args.args[1] == directory
+    if package:
+        from cryptography.hazmat.primitives.serialization import pkcs12
+
+        packaged_cert = saved_cert if reuse else cert_path
+        p12_path = packaged_cert.with_suffix(".p12")
+        assert p12_path.stat().st_mode & 0o777 == 0o600
+        data = p12_path.read_bytes()
+        loaded_key, loaded_cert, cas = pkcs12.load_key_and_certificates(
+            data, b"test-export-password"
+        )
+        assert loaded_key.private_numbers() == client_key.private_numbers()
+        assert loaded_cert == client_certificate
+        assert not cas
+        with pytest.raises(ValueError):
+            pkcs12.load_key_and_certificates(data, b"wrong-password")
+        with pytest.raises(FileExistsError):
+            export_pkcs12(key_path, packaged_cert, b"test-export-password")
+        assert p12_path.read_bytes() == data
+        assert "Encrypted PKCS#12 saved:" in output
+        assert "test-export-password" not in output
+        assert password_mock.call_count == 2
+    else:
+        password_mock.assert_not_called()
+        assert not list(tmp_path.rglob("*.p12"))
+    install_mock.assert_not_called()
+    nmcli_mock.assert_not_called()
+
+
+@pytest.mark.parametrize("passwords", [("", ""), ("one", "two")])
+def test_pkcs12_rejects_invalid_password_before_enrollment(monkeypatch, tmp_path, passwords):
+    enroll_mock = Mock()
+    monkeypatch.setattr(sys.modules[__name__], "enroll", enroll_mock)
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(getpass, "getpass", Mock(side_effect=passwords))
+    with pytest.raises(SystemExit) as error:
+        main(["--enroll-only", "--pkcs12", "--directory", str(tmp_path / "credentials")])
+    assert error.value.code == 2
+    enroll_mock.assert_not_called()
+    assert not list(tmp_path.rglob("client-*"))
+
+
+@pytest.mark.parametrize("option", ["--apply", "--no-connect"])
+def test_enroll_only_rejects_conflicting_options(monkeypatch, option):
+    enroll_mock = Mock()
+    monkeypatch.setattr(sys.modules[__name__], "enroll", enroll_mock)
+    with pytest.raises(SystemExit) as error:
+        main(["--enroll-only", option])
+    assert error.value.code == 2
+    enroll_mock.assert_not_called()
 
 
 def test_exclusive_private_file(tmp_path):

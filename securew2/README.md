@@ -7,7 +7,8 @@ Neither file needs the original installer at runtime.
 
 ## Usage
 
-Requires `uv`, NetworkManager, `nmcli`, and a browser. The script's PEP 723
+Requires `uv` and a browser; Wi-Fi setup also requires NetworkManager and
+`nmcli`. The script's PEP 723
 metadata declares Python 3.11+, `cryptography`, and `pytest`; `uv run` manages an
 isolated Python environment and installs the Python dependencies automatically.
 The first run may need network access to download dependencies (and a suitable
@@ -22,6 +23,9 @@ uv run joinnow-uiuc.py
 # Authenticate, enroll, create profiles, then activate IllinoisNet.
 uv run joinnow-uiuc.py --apply
 
+# Enroll and save PEM credentials only; never access NetworkManager.
+uv run joinnow-uiuc.py --enroll-only
+
 # Create profiles but skip explicit Wi-Fi activation.
 uv run joinnow-uiuc.py --apply --no-connect
 
@@ -29,6 +33,87 @@ uv run joinnow-uiuc.py --apply --no-connect
 # This avoids browser authentication and certificate issuance entirely.
 uv run joinnow-uiuc.py --apply --reuse /path/to/client.key /path/to/client.pem
 ```
+
+`--enroll-only` performs browser authentication and certificate issuance, then
+prints the saved key/certificate paths and certificate identity. It creates no
+Wi-Fi profiles, writes no RADIUS CA bundle, and does not invoke `nmcli` or change
+Wi-Fi state. It is mutually exclusive with `--apply` and cannot be combined with
+`--no-connect`. It supports `--directory`, `--description`, `--auth-timeout`, and
+`--reuse KEY CERT`; with `--reuse`, it only validates and copies existing
+credentials, without authentication or issuance. The default invocation remains
+a read-only plan.
+
+### PKCS#12 export
+
+Add `--pkcs12` to package the certificate and private key into an encrypted `.p12`
+file using the existing Python `cryptography` dependency; no OpenSSL command or
+additional dependency is needed:
+
+```sh
+uv run joinnow-uiuc.py --enroll-only --pkcs12 --description "Android phone"
+
+# Package existing PEM credentials without issuing another certificate.
+uv run joinnow-uiuc.py --enroll-only --pkcs12 --reuse /path/to/client.key /path/to/client.pem
+```
+
+The script prompts for a nonempty export password twice before enrollment. The
+password is not accepted as a command-line argument or saved to disk. The `.p12`
+is written beside the saved PEM certificate with the same filename stem and
+0600 permissions; existing files are never overwritten. `--pkcs12` also works
+with `--apply`; without either execution mode, the script remains a read-only
+plan and does not prompt or export.
+
+The package contains only the client certificate and its private key, not the
+RADIUS-server CA bundle or any additional client-chain certificates. It does not
+configure server trust. The original unencrypted PEM key remains on disk, so
+protect it and its backups even after export. If packaging fails, saved PEM
+credentials remain available; use `--reuse` to retry without another issuance.
+
+### Android (untested)
+
+Generate a `.p12` with `--enroll-only --pkcs12`. Transfer the file securely and import it
+as a Wi-Fi certificate in Android Settings. Configure EAP-TLS with the printed
+certificate identity, the imported client certificate, trusted RADIUS CA
+certificates, and domain `wireless.illinois.edu`; never disable server certificate
+validation. Android's exact settings vary by device. This workflow does not
+provision Android automatically, and UIUC's acceptance of a certificate enrolled
+with this Linux configuration on Android has not been tested. Prefer a separate
+certificate for each device. Remove temporary PKCS#12 transfer copies after import;
+they contain the private key.
+
+### macOS (untested)
+
+Enrollment-only mode is intended to run on macOS without NetworkManager. From
+this directory, with `uv` installed, run as your normal user:
+
+```sh
+uv run joinnow-uiuc.py --enroll-only --pkcs12 --description "MacBook"
+```
+
+**This workflow has not been tested on macOS:** browser SSO, enrollment policy,
+Keychain import, and Wi-Fi connectivity are unverified. The enrollment request
+still identifies the device as `Linux` / `PC`; `--description` is only a label
+and does not override those fields. UIUC may enforce device-specific policies.
+
+1. Import the printed `.p12` file into Keychain Access using its export password.
+   The login keychain is generally appropriate for a normal user-session
+   connection; system-wide or pre-login connectivity requires separate setup.
+2. Configure `IllinoisNet` for WPA2-Enterprise / EAP-TLS using the imported client
+   identity and the printed certificate identity. Optionally configure `eduroam`
+   with the same university server-trust requirements.
+3. Validate the RADIUS server against the appropriate trusted CA certificates and
+   `wireless.illinois.edu`. Importing the `.p12` alone does **not** enforce those
+   requirements. Do not mark the client certificate "Always Trust" or blindly
+   accept a server-certificate prompt. A correctly constructed `.mobileconfig`
+   Wi-Fi profile is the repeatable way to specify EAP-TLS, server names, and CA
+   trust; this script does not generate or install one.
+
+Only `--enroll-only` is intended for macOS; `--apply` remains Linux/NetworkManager
+specific. Prefer a separate certificate per device and remove temporary `.p12`
+transfer copies after import. Older OS versions may not support the modern
+PKCS#12 encryption selected by `cryptography`; legacy encryption is not enabled.
+
+### Enrollment and Wi-Fi behavior
 
 An existing internet connection is necessary for enrollment. The browser signs
 in through `illinois-auth.securew2.com`; a random-state-checked callback listens
@@ -131,6 +216,9 @@ parametrized error cases, mock HTTP responses, a simulated callback server, gene
 certificates, temporary files, and mocked `nmcli` calls. They cover the read-only
 plan, protocol/version/error handling, CSR/enrollment format, key matching,
 identity extraction, file permissions, CA fingerprints, OAuth state handling,
+the enrollment-only path (including reuse and conflicting options), encrypted
+PKCS#12 round trips, wrong-password rejection, export permissions and overwrite
+protection, password confirmation failures before enrollment,
 and the generated Wi-Fi security settings. Where libnm/GLib are installed, two
 additional cases test the real library's secret requirements for unencrypted
 keys with password flags `0` and `4`, without contacting NetworkManager. These
