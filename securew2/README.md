@@ -71,17 +71,25 @@ configure server trust. The original unencrypted PEM key remains on disk, so
 protect it and its backups even after export. If packaging fails, saved PEM
 credentials remain available; use `--reuse` to retry without another issuance.
 
-### Android (untested)
+### Android
 
 Generate a `.p12` with `--enroll-only --pkcs12`. Transfer the file securely and import it
-as a Wi-Fi certificate in Android Settings. Configure EAP-TLS with the printed
-certificate identity, the imported client certificate, trusted RADIUS CA
-certificates, and domain `wireless.illinois.edu`; never disable server certificate
-validation. Android's exact settings vary by device. This workflow does not
-provision Android automatically, and UIUC's acceptance of a certificate enrolled
-with this Linux configuration on Android has not been tested. Prefer a separate
-certificate for each device. Remove temporary PKCS#12 transfer copies after import;
-they contain the private key.
+as a Wi-Fi certificate in Android Settings. (Just clicking on the file should
+bring up the certificate installer.) Make sure to install as "Wi-Fi certificates".
+Configure "IllinoisNet", configure as follows:
+
+- EAP: TLS
+- CA certificate: use system
+- Minimum TLS version: 1.2 if you're paranoid
+- Domain: `wireless.illinois.edu`
+- User certificate: should offer one that matches your NetID
+- Identity: Your NetID
+
+Never disable server certificate validation. Android's exact settings vary by
+device. This workflow does not provision Android automatically, and UIUC's
+acceptance of a certificate enrolled with this Linux configuration on Android
+has not been tested. Prefer a separate certificate for each device. Remove
+temporary PKCS#12 transfer copies after import; they contain the private key.
 
 ### macOS (untested)
 
