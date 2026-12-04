@@ -264,7 +264,7 @@ def export_pkcs12(key_path, cert_path, password):
         cas=None,
         encryption_algorithm=serialization.BestAvailableEncryption(password),
     )
-    path = cert_path.with_suffix(".p12")
+    path = Path.cwd() / cert_path.with_suffix(".p12").name
     write_private(path, data)
     return path
 
@@ -382,7 +382,7 @@ def main(argv=None):
     parser.add_argument(
         "--pkcs12",
         action="store_true",
-        help="Also save an encrypted .p12 beside the PEM files; prompt for a password",
+        help="Also save an encrypted .p12 in the current directory; prompt for a password",
     )
     parser.add_argument(
         "--auth-timeout",
@@ -551,6 +551,9 @@ def test_enroll_only_saves_credentials_without_networkmanager(
     from cryptography.hazmat.primitives import serialization
 
     module = sys.modules[__name__]
+    output_directory = tmp_path / "exports"
+    output_directory.mkdir()
+    monkeypatch.chdir(output_directory)
     directory = tmp_path / "credentials"
     key_path, cert_path = tmp_path / "client.key", tmp_path / "client.pem"
     key_path.write_bytes(client_key.private_bytes(
@@ -593,7 +596,8 @@ def test_enroll_only_saves_credentials_without_networkmanager(
         from cryptography.hazmat.primitives.serialization import pkcs12
 
         packaged_cert = saved_cert if reuse else cert_path
-        p12_path = packaged_cert.with_suffix(".p12")
+        p12_path = output_directory / packaged_cert.with_suffix(".p12").name
+        assert not packaged_cert.with_suffix(".p12").exists()
         assert p12_path.stat().st_mode & 0o777 == 0o600
         data = p12_path.read_bytes()
         loaded_key, loaded_cert, cas = pkcs12.load_key_and_certificates(

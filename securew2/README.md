@@ -58,8 +58,10 @@ uv run joinnow-uiuc.py --enroll-only --pkcs12 --reuse /path/to/client.key /path/
 
 The script prompts for a nonempty export password twice before enrollment. The
 password is not accepted as a command-line argument or saved to disk. The `.p12`
-is written beside the saved PEM certificate with the same filename stem and
-0600 permissions; existing files are never overwritten. `--pkcs12` also works
+is written in the current working directory with the same filename stem as the
+saved PEM certificate and 0600 permissions; existing files are never overwritten.
+The PEM files remain in the protected credential directory (`--directory` only
+controls that directory, not the `.p12` destination). `--pkcs12` also works
 with `--apply`; without either execution mode, the script remains a read-only
 plan and does not prompt or export.
 
