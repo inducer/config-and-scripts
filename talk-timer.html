@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>Talk timer</title>
+<style>
+  :root { color-scheme: dark; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #000; color: #f5f7fa; --talk: #5698f5; --questions: #9974db; --muted: #a2abb9; --yellow: #ffd65a; --red: #ff5964; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100svh; }
+  button, input { font: inherit; }
+  button { cursor: pointer; border: 1px solid #38404c; border-radius: 12px; background: #171b22; color: inherit; padding: .85rem 1.2rem; min-height: 48px; touch-action: manipulation; }
+  button:hover { background: #242b36; }
+  button:focus-visible, input:focus-visible { outline: 3px solid var(--talk); outline-offset: 4px; }
+  button:disabled { opacity: .35; cursor: default; }
+  button.primary { background: #eaf1ff; border-color: #eaf1ff; color: #081428; font-weight: 750; }
+  button.primary:hover { background: #cbdcff; }
+  [hidden] { display: none !important; }
+  .muted { color: var(--muted); }
+  .eyebrow { text-transform: uppercase; letter-spacing: .15em; font-size: .8rem; font-weight: 700; color: var(--muted); }
+  .setup { width: min(100% - 2.5rem, 620px); margin: 7svh auto; }
+  h1 { font-size: clamp(2.3rem, 7vw, 3.6rem); letter-spacing: -.05em; margin: .5rem 0; }
+  p { line-height: 1.6; }
+  form { margin-top: 2rem; }
+  .fields { display: grid; gap: 1.2rem; }
+  label { display: grid; gap: .5rem; font-weight: 600; }
+  input { width: 100%; border: 1px solid #38404c; border-radius: 12px; padding: .85rem 1rem; background: #11151b; color: #fff; font-size: 1.3rem; }
+  .help { font-size: .9rem; font-weight: 400; color: var(--muted); }
+  .setup .primary { width: 100%; margin-top: 1rem; font-size: 1.2rem; }
+  #setup-error { color: var(--red); }
+  .session { height: 100svh; min-height: 540px; display: flex; flex-direction: column; overflow-x: clip; }
+  header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: max(.5rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right)) .5rem max(1rem, env(safe-area-inset-left)); }
+  .header-actions { display: flex; gap: .5rem; }
+  .header-actions button { padding: .6rem .85rem; font-size: .85rem; }
+  main { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; text-align: center; padding: .5rem max(.5rem, env(safe-area-inset-right)) .75rem max(.5rem, env(safe-area-inset-left)); }
+  #phase-label { font-size: clamp(1.4rem, 3.5vw, 2.5rem); font-weight: 750; margin: 0; }
+  .timer-display { flex: 1; min-height: 0; width: 100%; display: grid; place-items: center; container-type: size; }
+  #timer { font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace; font-size: min(calc(178cqw / var(--timer-characters, 5)), 105cqh); font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: -.06em; line-height: .95; white-space: nowrap; }
+  @supports not (font-size: 1cqw) { #timer { font-size: min(calc(178vw / var(--timer-characters, 5)), 42svh); } }
+  #timer.warning { color: var(--yellow); }
+  #timer.overdue { color: var(--red); }
+  #timer-context { min-height: 1.5em; margin: .25rem 0 .6rem; }
+  .controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: .75rem; }
+  #next { font-size: clamp(1.1rem, 3vw, 1.5rem); min-width: min(100%, 260px); padding: 1.1rem 1.5rem; }
+  .secondary-controls { display: flex; gap: .75rem; justify-content: center; margin-top: .8rem; flex-wrap: wrap; }
+  .secondary-controls button { color: #c3cbd8; font-size: .9rem; }
+  footer { width: 100%; flex-shrink: 0; display: flex; flex-direction: column; padding-top: .25rem; }
+  .timeline-heading, .timeline-labels, .legend { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5rem 1rem; font-size: .9rem; }
+  .timeline-heading { align-items: baseline; padding: 0 1rem; font-size: clamp(1rem, 2vw, 1.4rem); }
+  #session-remaining { font-variant-numeric: tabular-nums; }
+  .timeline-wrap { position: relative; order: 1; margin-top: 4.5rem; }
+  #timeline { display: flex; height: calc(max(32px, 3svh) + env(safe-area-inset-bottom)); overflow: hidden; background: #1b2028; }
+  .segment { height: 100%; min-width: 0; border-right: 2px solid #000; flex-shrink: 0; position: relative; }
+  .segment.talk { background: var(--talk); }
+  .segment.questions { background: var(--questions); }
+  .segment.past { opacity: .48; }
+  .segment.active { filter: brightness(1.2); }
+  #position { position: absolute; z-index: 1; top: -12px; bottom: 0; width: 10px; background: #fff; transform: translateX(-50%); pointer-events: none; box-shadow: 0 0 0 3px #000, 0 0 18px #000; }
+  #position::before { content: ""; position: absolute; top: -20px; left: 50%; transform: translateX(-50%); border-left: 20px solid transparent; border-right: 20px solid transparent; border-top: 24px solid white; }
+  #position-label { position: absolute; bottom: calc(100% + 22px); left: 50%; transform: translateX(-50%); background: #fff; color: #000; border-radius: 5px; padding: .15rem .6rem; font-size: clamp(1.1rem, 2.5vw, 1.6rem); font-weight: 900; letter-spacing: .06em; white-space: nowrap; }
+  #end-marker { position: absolute; top: 0; bottom: 0; width: 2px; background: #fff; pointer-events: none; }
+  .timeline-labels { margin-top: .25rem; padding: 0 1rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .legend { justify-content: center; margin-top: .35rem; padding: 0 1rem; color: var(--muted); font-size: .8rem; }
+  .key::before { content: ""; display: inline-block; width: .7rem; height: .7rem; border-radius: 2px; margin-right: .45rem; background: var(--talk); }
+  .key.questions::before { background: var(--questions); }
+  #schedule-note { text-align: center; color: var(--muted); font-size: .8rem; min-height: 1.4em; margin: .25rem 1rem 0; }
+  #schedule-note:not(.late) { display: none; }
+  @media (min-width: 600px) { .fields { grid-template-columns: 1fr 1fr; } .fields label:last-child { grid-column: 1 / -1; } }
+  @media (max-width: 450px) { header .eyebrow { font-size: .7rem; } .header-actions button { font-size: .75rem; padding: .5rem .6rem; } .legend { display: none; } }
+  @media (max-height: 650px) and (orientation: landscape) { .session { min-height: 390px; } header { padding-top: .25rem; padding-bottom: .25rem; } main { padding-top: 0; padding-bottom: .25rem; } #phase-label { font-size: 1.3rem; } #timer-context, .legend, #schedule-note { display: none; } #next { padding: .65rem 1.25rem; font-size: 1.1rem; } .secondary-controls { margin-top: .3rem; } .secondary-controls button { padding: .4rem .8rem; min-height: 40px; } .timeline-wrap { margin-top: 4rem; } }
+</style>
+</head>
+<body>
+<section class="setup" id="setup">
+  <div class="eyebrow">Keep the room on time</div>
+  <h1>Talk timer.</h1>
+  <p class="muted">One talk or a whole session. Fixed talk times, flexible questions and change-overs, and a clear view of where you stand.</p>
+  <form id="setup-form">
+    <div class="fields">
+      <label>Number of talks<input id="talk-count" type="number" inputmode="numeric" min="1" max="100" step="1" value="3" required></label>
+      <label>Minutes per talk<input id="talk-minutes" type="number" inputmode="decimal" min="0.1" max="1440" step="any" value="15" required></label>
+      <label>Session duration in minutes<input id="session-minutes" type="number" inputmode="decimal" min="0.1" max="10080" step="any" value="60" required><span class="help">Includes questions/change-over after every talk, including the last.</span></label>
+    </div>
+    <p id="setup-preview" class="muted" aria-live="polite"></p>
+    <p id="setup-error" role="alert" hidden></p>
+    <button type="submit" class="primary">Start session →</button>
+  </form>
+  <p class="help">The session clock never pauses. Spare time is shared between remaining question/change-over phases. Running over or resetting a talk uses that spare time; future talks keep their full allocation. Advance phases manually.</p>
+  <p class="help">Sound: one beep at one minute remaining; three beeps at zero and every minute overdue, for every phase. Turn up your device’s media volume and keep this page visible for reliable alerts.</p>
+  <p class="help">Keyboard: Space / → next phase · ← previous phase · R reset talk · F fullscreen</p>
+</section>
+<section class="session" id="session" hidden>
+  <header>
+    <span class="eyebrow">Talk timer / <span id="session-count"></span></span>
+    <div class="header-actions"><button id="fullscreen" type="button">Fullscreen</button><button id="new-session" type="button">New session</button></div>
+  </header>
+  <main>
+    <h2 id="phase-label" aria-live="polite"></h2>
+    <div class="timer-display"><div id="timer" role="timer" aria-live="off">00:00</div></div>
+    <p id="timer-context" class="muted"></p>
+    <div class="controls"><button id="next" type="button" class="primary">Questions / change-over →</button></div>
+    <div class="secondary-controls">
+      <button id="previous" type="button" title="Return to the previous phase with its original timer; the session clock keeps running.">← Previous phase</button>
+      <button id="reset-talk" type="button" title="Restart this talk's countdown. The session end time stays fixed.">↺ Reset talk time</button>
+    </div>
+  </main>
+  <footer>
+    <div class="timeline-heading"><strong>Session progress</strong><span id="session-remaining"></span></div>
+    <div class="timeline-wrap">
+      <div id="timeline" role="img" aria-label="Session timeline"></div>
+      <div id="end-marker" title="Planned session end"></div>
+      <div id="position"><span id="position-label">NOW</span></div>
+    </div>
+    <div class="timeline-labels"><span id="start-clock"></span><span id="end-clock"></span></div>
+    <div class="legend"><span class="key">Talk</span><span class="key questions">Questions / change-over</span><span>Faded = elapsed · White line = planned end</span></div>
+    <p id="schedule-note"></p>
+  </footer>
+</section>
+<script>
+'use strict';
+(() => {
+  const $ = id => document.getElementById(id);
+  const MINUTE = 60000;
+  let state = null;
+  let lastTimelineKey = '';
+  let audio = null;
+  const sounding = new Set();
+  function enableAudio() {
+    try {
+      const Audio = window.AudioContext || window.webkitAudioContext;
+      if (!audio && Audio) audio = new Audio();
+      if (audio && audio.state !== 'running') audio.resume().catch(() => {});
+    } catch (error) { /* Timing still works if audio is unavailable. */ }
+  }
+  function stopBeeps() {
+    for (const oscillator of sounding) oscillator.stop();
+    sounding.clear();
+  }
+  function beep(count) {
+    if (!audio || audio.state !== 'running') return;
+    const start = audio.currentTime;
+    for (let i = 0; i < count; i++) {
+      const at = start + i * .36;
+      const oscillator = audio.createOscillator();
+      const gain = audio.createGain();
+      oscillator.type = 'sine';
+      oscillator.frequency.value = 880;
+      gain.gain.setValueAtTime(0, at);
+      gain.gain.linearRampToValueAtTime(.3, at + .01);
+      gain.gain.setValueAtTime(.3, at + .16);
+      gain.gain.linearRampToValueAtTime(0, at + .22);
+      oscillator.connect(gain);
+      gain.connect(audio.destination);
+      sounding.add(oscillator);
+      oscillator.onended = () => { sounding.delete(oscillator); oscillator.disconnect(); gain.disconnect(); };
+      oscillator.start(at);
+      oscillator.stop(at + .23);
+    }
+  }
+  function checkAlerts(time) {
+    const phase = state.current;
+    if (state.finished || time < phase.nextAlert) return;
+    const overdue = time >= phase.deadline;
+    beep(overdue ? 3 : 1);
+    // Skip missed intervals rather than playing a backlog after a delayed update.
+    phase.nextAlert = overdue ? phase.deadline + (Math.floor((time - phase.deadline) / MINUTE) + 1) * MINUTE : phase.deadline;
+  }
+  // A monotonic clock avoids timer jumps if the computer's wall clock is corrected.
+  const now = () => performance.now();
+  const format = milliseconds => {
+    const negative = milliseconds < 0;
+    const seconds = Math.ceil(Math.abs(milliseconds) / 1000);
+    return (negative ? '−' : '') + String(Math.floor(seconds / 60)).padStart(2, '0') + ':' + String(seconds % 60).padStart(2, '0');
+  };
+  const clock = timestamp => new Date(timestamp).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+  const config = () => ({ count: Number($('talk-count').value), talk: Number($('talk-minutes').value) * MINUTE, duration: Number($('session-minutes').value) * MINUTE });
+  function preview() {
+    const c = config();
+    const spare = c.duration - c.count * c.talk;
+    $('setup-preview').textContent = Number.isFinite(spare) && c.count > 0 && spare >= 0
+      ? `${format(spare / c.count)} for each question/change-over phase initially.`
+      : 'The session must be long enough to fit all talks.';
+  }
+  $('setup-form').addEventListener('input', preview);
+  preview();
+
+  function remainingPhases(index) {
+    const phases = [];
+    for (let i = index; i < state.count * 2; i++) phases.push({index: i, type: i % 2 === 0 ? 'talk' : 'questions'});
+    return phases;
+  }
+  function questionBudget(time, index) {
+    const remaining = remainingPhases(index);
+    const talks = remaining.filter(p => p.type === 'talk').length;
+    const questions = remaining.length - talks;
+    return questions ? Math.max(0, state.end - time - talks * state.talk) / questions : 0;
+  }
+  function enterPhase(index, time) {
+    const duration = index % 2 === 0 ? state.talk : questionBudget(time, index);
+    state.current = {index, start: time, deadline: time + duration, resets: 0, nextAlert: time + duration - (duration >= MINUTE ? MINUTE : 0)};
+  }
+  $('setup-form').addEventListener('submit', event => {
+    event.preventDefault();
+    const c = config();
+    if (!Number.isInteger(c.count) || c.count < 1 || c.count > 100 || !Number.isFinite(c.talk) || c.talk <= 0 || !Number.isFinite(c.duration) || c.duration < c.count * c.talk) {
+      $('setup-error').textContent = 'Choose 1–100 talks and a session duration long enough to fit all talks.';
+      $('setup-error').hidden = false;
+      return;
+    }
+    $('setup-error').hidden = true;
+    enableAudio();
+    stopBeeps();
+    const time = now();
+    state = {...c, start: time, end: time + c.duration, wallStart: Date.now(), history: [], current: null, finished: false};
+    enterPhase(0, time);
+    $('setup').hidden = true;
+    $('session').hidden = false;
+    $('session-count').textContent = `${c.count} talk${c.count === 1 ? '' : 's'}`;
+    render();
+    $('next').focus();
+  });
+
+  function next() {
+    if (!state || state.finished) return;
+    enableAudio();
+    stopBeeps();
+    const time = now();
+    state.history.push({...state.current, end: time});
+    const index = state.current.index + 1;
+    if (index === state.count * 2) { state.finished = true; state.finishTime = time; }
+    else enterPhase(index, time);
+    render();
+  }
+  function previous() {
+    if (!state || !state.history.length) return;
+    enableAudio();
+    stopBeeps();
+    state.current = state.history.pop();
+    delete state.current.end;
+    state.finished = false;
+    render();
+  }
+  function resetTalk() {
+    if (!state || state.finished || state.current.index % 2 !== 0) return;
+    enableAudio();
+    stopBeeps();
+    state.current.deadline = now() + state.talk;
+    state.current.nextAlert = state.current.deadline - (state.talk >= MINUTE ? MINUTE : 0);
+    state.current.resets++;
+    render();
+  }
+  $('next').addEventListener('click', next);
+  $('previous').addEventListener('click', previous);
+  $('reset-talk').addEventListener('click', resetTalk);
+  $('new-session').addEventListener('click', () => {
+    if (!state.finished && !confirm('End this session and return to setup?')) return;
+    stopBeeps();
+    state = null;
+    $('session').hidden = true;
+    $('setup').hidden = false;
+    document.title = 'Talk timer';
+    $('talk-count').focus();
+  });
+  async function fullscreen() {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen();
+    } catch (error) { $('fullscreen').textContent = 'Fullscreen unavailable'; }
+  }
+  $('fullscreen').addEventListener('click', fullscreen);
+  if (!document.documentElement.requestFullscreen) $('fullscreen').hidden = true;
+  document.addEventListener('fullscreenchange', () => { $('fullscreen').textContent = document.fullscreenElement ? 'Exit fullscreen' : 'Fullscreen'; });
+  document.addEventListener('keydown', event => {
+    if (!state || event.altKey || event.ctrlKey || event.metaKey || event.repeat || /INPUT|TEXTAREA|SELECT|BUTTON/.test(event.target.tagName) && event.key === ' ') return;
+    if (event.key === ' ' || event.key === 'ArrowRight') { event.preventDefault(); next(); }
+    else if (event.key === 'ArrowLeft') { event.preventDefault(); previous(); }
+    else if (event.key.toLowerCase() === 'r') resetTalk();
+    else if (event.key.toLowerCase() === 'f') fullscreen();
+  });
+
+  function timeline(time) {
+    const segments = state.history.map(p => ({...p, duration: p.end - p.start, past: true}));
+    let projectedEnd = time;
+    if (!state.finished) {
+      const current = state.current;
+      const currentEnd = Math.max(time, current.deadline);
+      segments.push({...current, duration: currentEnd - current.start, active: true});
+      const future = remainingPhases(current.index + 1);
+      const talks = future.filter(p => p.type === 'talk').length;
+      const questions = future.length - talks;
+      const qTime = questions ? Math.max(0, state.end - currentEnd - talks * state.talk) / questions : 0;
+      for (const p of future) segments.push({...p, duration: p.type === 'talk' ? state.talk : qTime});
+      projectedEnd = currentEnd + talks * state.talk + questions * qTime;
+    }
+    const span = Math.max(state.duration, projectedEnd - state.start, time - state.start, 1);
+    // Quantize only the DOM redraw, never the underlying time accounting.
+    const key = segments.map(p => `${p.index}:${Math.round(p.duration / 250)}:${!!p.past}:${!!p.active}`).join('|') + ':' + Math.round(span / 250);
+    if (key !== lastTimelineKey) {
+      lastTimelineKey = key;
+      const fragment = document.createDocumentFragment();
+      for (const p of segments) {
+        const type = p.index % 2 === 0 ? 'talk' : 'questions';
+        const segment = document.createElement('div');
+        segment.className = `segment ${type}${p.past ? ' past' : ''}${p.active ? ' active' : ''}`;
+        segment.style.width = `${p.duration / span * 100}%`;
+        segment.title = `${type === 'talk' ? 'Talk' : 'Questions / change-over'} ${Math.floor(p.index / 2) + 1}: ${format(p.duration)}`;
+        fragment.appendChild(segment);
+      }
+      $('timeline').replaceChildren(fragment);
+    }
+    const position = Math.min(100, (time - state.start) / span * 100);
+    $('position').style.left = `${position}%`;
+    $('position-label').style.transform = `translateX(-${position}%)`;
+    $('position-label').textContent = state.finished ? 'END' : 'NOW';
+    $('end-marker').style.left = `min(calc(100% - 2px), ${state.duration / span * 100}%)`;
+    $('start-clock').textContent = `Start ${clock(state.wallStart)}`;
+    $('end-clock').textContent = `Planned end ${clock(state.wallStart + state.duration)}`;
+    $('timeline').setAttribute('aria-label', `Session timeline: ${format(time - state.start)} elapsed of ${format(state.duration)} planned. ${state.finished ? 'Session complete.' : `Phase ${state.current.index + 1} of ${state.count * 2}.`}`);
+    const overrun = projectedEnd - state.end;
+    $('schedule-note').className = !state.finished && overrun > 1000 ? 'late' : '';
+    $('schedule-note').textContent = state.finished ? 'Session complete. Use Previous phase to reopen the last phase.'
+      : overrun > 1000 ? `No change-over buffer remains. Projected finish is ${format(overrun)} late; talk allocations are unchanged.`
+      : 'Remaining change-over time adapts to your pace. The planned session end stays fixed.';
+  }
+  function render() {
+    if (!state) return;
+    const time = state.finished ? state.finishTime : now();
+    checkAlerts(time);
+    const current = state.current;
+    const talk = current.index % 2 === 0;
+    const left = current.deadline - time;
+    $('phase-label').textContent = state.finished ? 'Session complete' : `${talk ? 'Talk' : 'Questions / change-over'} ${Math.floor(current.index / 2) + 1} of ${state.count}`;
+    $('timer').textContent = state.finished ? format(time - state.start) : format(left);
+    $('timer').style.setProperty('--timer-characters', $('timer').textContent.length);
+    $('timer').className = state.finished ? '' : left < 0 ? 'overdue' : left <= 2 * MINUTE ? 'warning' : '';
+    $('timer-context').textContent = state.finished ? 'Total session time' : left < 0 ? 'Over time — advance when ready' : talk ? `Talk time remaining${current.resets ? ` · reset ${current.resets}×` : ''}` : 'Questions, discussion & change-over';
+    $('next').hidden = state.finished;
+    $('next').textContent = talk ? 'Questions / change-over →' : current.index === state.count * 2 - 1 ? 'Finish session ✓' : `Start talk ${Math.floor(current.index / 2) + 2} →`;
+    $('previous').disabled = !state.history.length;
+    $('reset-talk').hidden = state.finished || !talk;
+    const sessionLeft = state.end - time;
+    $('session-remaining').textContent = sessionLeft >= 0 ? `${format(sessionLeft)} ${state.finished ? 'spare' : 'left in session'}` : `${format(-sessionLeft)} past planned end`;
+    document.title = state.finished ? 'Complete · Talk timer' : `${format(left)} · ${talk ? 'Talk' : 'Questions'} ${Math.floor(current.index / 2) + 1} · Talk timer`;
+    timeline(time);
+  }
+  setInterval(render, 200);
+  document.addEventListener('visibilitychange', render);
+})();
+</script>
+</body>
+</html>
